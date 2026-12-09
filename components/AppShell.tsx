@@ -22,6 +22,7 @@ import { SettingsPanel, SettingsSectionIcon } from "./SettingsPanel";
 import { ProjectTrustDialog, type ProjectTrustFailure } from "./ProjectTrustDialog";
 import { BranchNavigator, hasSessionBranches } from "./BranchNavigator";
 import { SystemPromptPanel } from "./SystemPromptPanel";
+import { CommandOutputPanel } from "./CommandOutputPanel";
 import { ToolDefinitionsPanel } from "./ToolDefinitionsPanel";
 import { AgentMiniStrip } from "./AgentMiniStrip";
 import { AgentSessionPanel } from "./AgentSessionPanel";
@@ -87,6 +88,7 @@ import type { AgentEndInfo, NewSessionChoices } from "@/hooks/useAgentSession";
 import { formatActiveDuration, formatCompactCount, formatCostShort } from "@/lib/session-stats-format";
 import type { FileViewerState } from "@/lib/file-viewer-state";
 import type { FileLinkTarget } from "@/lib/file-links";
+import type { CommandOutput } from "@/lib/context-inspect";
 import { PRESET_READ_ONLY } from "@/lib/tool-presets";
 import { createSideChat, deleteFamilyMember } from "@/lib/side-chat-client";
 import { sideChatHit } from "@/lib/session-search-hit";
@@ -428,7 +430,9 @@ export function AppShell() {
   }, []);
 
   // Single active panel — only one dropdown open at a time
-  const [activeTopPanel, setActiveTopPanel] = useState<"agents" | "branches" | "system" | "tools" | "session" | "debug" | null>(null);
+  const [activeTopPanel, setActiveTopPanel] = useState<"agents" | "branches" | "system" | "tools" | "session" | "debug" | "command" | null>(null);
+  // `/prompt`, `/context` and `/drop`: the command panel's last answer, opened below the top bar.
+  const [commandOutput, setCommandOutput] = useState<CommandOutput | null>(null);
   const [topPanelPos, setTopPanelPos] = useState<{ top: number; left: number; width: number } | null>(null);
 
   useEffect(() => {
@@ -481,6 +485,19 @@ export function AppShell() {
     if (isMobile) setSidebarOpen(false);
     setMobileToolbarMoreOpen(false);
     setActiveTopPanel("session");
+  }, [isMobile]);
+
+  // `/prompt`, `/context` and `/drop` answer into a panel below the top bar; another panel
+  // replaces it, and switching sessions drops the answer, which belonged to the old one.
+  const openCommandOutput = useCallback((output: CommandOutput | null) => {
+    setCommandOutput(output);
+    if (!output) {
+      setActiveTopPanel((panel) => panel === "command" ? null : panel);
+      return;
+    }
+    if (isMobile) setSidebarOpen(false);
+    setMobileToolbarMoreOpen(false);
+    setActiveTopPanel("command");
   }, [isMobile]);
 
   // The composer opens Settings too: a bare /mcp opens Settings › MCP (useAgentSession).
@@ -547,6 +564,11 @@ export function AppShell() {
   useEffect(() => {
     setMobileToolbarMoreOpen(false);
   }, [isMobile, isNarrowMobile, selectedSession?.id, newSessionDraftId]);
+
+  useEffect(() => {
+    setCommandOutput(null);
+    setActiveTopPanel((panel) => panel === "command" ? null : panel);
+  }, [selectedSession?.id]);
 
   useEffect(() => {
     if (!activeTopPanel || !topBarRef.current) return;
@@ -2665,6 +2687,14 @@ export function AppShell() {
               overflowY: "auto",
               zIndex: 500,
             }}>
+              {activeTopPanel === "command" && commandOutput && (
+                <CommandOutputPanel
+                  title={commandOutput.title}
+                  text={commandOutput.text}
+                  translate={translate}
+                  onClose={() => setActiveTopPanel(null)}
+                />
+              )}
               {activeTopPanel === "agents" && activeSessionFamily && selectedSession && (
                 <AgentSessionPanel
                   rootSession={activeSessionFamily.root}
@@ -2947,6 +2977,7 @@ export function AppShell() {
               onToolbarFeed={handleToolbarFeed}
               onLongLivedUiFeed={setLongLivedUiFeed}
               onSessionStatsPanelOpen={openSessionStatsPanel}
+              onCommandOutput={openCommandOutput}
               onOpenSettings={openSettingsSection}
               onOpenFile={handleOpenLinkedFile}
               onFilesUploaded={handleExplorerRefresh}

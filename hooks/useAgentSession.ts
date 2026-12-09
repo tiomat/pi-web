@@ -34,6 +34,7 @@ import { clearDraft, getDraft, holdStoredDraft, parkedNewSessionDraftKey, rekeyD
 import { getPreferredToolPreset, setPreferredToolPreset } from "@/lib/tool-preset-preference";
 import { CONFIGURED_TOOL_PRESET, getPresetFromToolNames, getToolNamesForPreset, type ToolEntry, type ToolPreset } from "@/lib/tool-presets";
 import type { SessionStatsInfo } from "@/lib/pi-types";
+import type { CommandOutput } from "@/lib/context-inspect";
 import { mergeSessionStats, type SessionFileStats } from "@/lib/session-stats";
 import { formatSessionSummary } from "@/lib/session-stats-format";
 import { userMessageKey } from "@/lib/prompt-recovery";
@@ -159,7 +160,7 @@ export interface SlashCommandInfo {
 
 export type BuiltinSlashCommandResult =
   | { handled: false }
-  | { handled: true; message?: string; error?: string; action?: "openSessionStats" | "openSettings" | "compact" | "openSideChat" };
+  | { handled: true; message?: string; error?: string; action?: "openSessionStats" | "openSettings" | "compact" | "openSideChat" | "showCommandOutput" };
 
 /**
  * A `!` command on its way into the transcript: running, or finished during a run, whose
@@ -215,6 +216,8 @@ export interface UseAgentSessionOptions {
   /** Registers the debug panel's reader of this page's stream and lease: it reads refs only, never a request. */
   onDebugSnapshotReaderChange?: (reader: (() => DebugClientSession) | null) => void;
   onSessionStatsPanelOpen?: () => void;
+  /** `/prompt`, `/context` and `/drop` answer into the page's command panel; null closes it. */
+  onCommandOutput?: (output: CommandOutput | null) => void;
   /** Opens Settings on a section; a bare `/mcp` the built-in MCP extension owns opens Settings › MCP. */
   onOpenSettings?: (section: SettingsSection) => void;
   setToolPreset?: (preset: ToolPreset) => void;
@@ -329,7 +332,7 @@ type SessionLoad =
 export function useAgentSession(opts: UseAgentSessionOptions) {
   const {
     session, newSessionCwd, newSessionDraftKey, onAgentEnd, onSessionEnded, onToolEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onSideSession,
-    modelsRefreshKey, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsPanelOpen,
+    modelsRefreshKey, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsPanelOpen, onCommandOutput,
     onOpenSettings, onDebugSnapshotReaderChange, onPromptSent, onStreamOutput,
   } = opts;
 
@@ -2267,6 +2270,28 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           return complete({ handled: true, action: "openSessionStats" });
         }
 
+        case "prompt":
+        case "context":
+        case "drop": {
+          if (!sid) return complete({ handled: true, error: "No active session" });
+          // Read-only: the panel's answer names what the model would see now.
+          const command = commandName === "drop"
+            ? (args ? { type: "drop_message", index: args } : { type: "get_drop_output" })
+            : commandName === "prompt" && args
+              ? { type: "get_prompt_output", section: args }
+              : { type: `get_${commandName}_output` };
+          const output = await sendAgentCommand<CommandOutput>(sid, command);
+          if (!output) return complete({ handled: true, error: `Could not read ${commandName}` });
+          if (onCommandOutput) {
+            onCommandOutput(output);
+            if (commandName === "drop" && args) void refreshContextUsage(sid);
+            return complete({ handled: true, action: "showCommandOutput" });
+          }
+          // A side chat has no command panel: its answer comes as a (scrollable) notice.
+          if (commandName === "drop" && args) void refreshContextUsage(sid);
+          return complete({ handled: true, message: `${output.title}\n\n${output.text}` });
+        }
+
         case "mcp": {
           // Only a bare /mcp, and only when pi's built-in MCP extension owns it or
           // nothing does (lib/mcp-command.ts): another extension's /mcp is sent as
@@ -2326,7 +2351,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch (e) {
       return complete({ handled: true, error: e instanceof Error ? e.message : String(e) });
     }
-  }, [activeLeafId, addNotice, ensureNewSession, handleCompact, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onOpenSettings, onSessionForked, onSessionStatsPanelOpen, opts.chatInputRef, sessionStats, slashCommandsForMcp, startSideChat, translate]);
+  }, [activeLeafId, addNotice, ensureNewSession, handleCompact, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onCommandOutput, onOpenSettings, onSessionForked, onSessionStatsPanelOpen, opts.chatInputRef, refreshContextUsage, sessionStats, slashCommandsForMcp, startSideChat, translate]);
 
   // Let AgentSession.prompt decide atomically whether to queue against the
   // current run or start a new turn if it settled while the request was in

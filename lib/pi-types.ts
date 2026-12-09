@@ -175,6 +175,8 @@ export interface AgentSessionLike {
    * sections a `before_agent_start` handler changed for a finished run; the replay does.
    */
   readonly systemPrompt: string;
+  /** The finalized, model-visible messages: the session projection's replay, system messages included. */
+  readonly messages: PiAgentMessage[];
   readonly agent: {
     readonly toolExecution: "parallel" | "sequential";
     state?: {
@@ -232,6 +234,8 @@ export interface AgentSessionLike {
   readonly isRetrying?: boolean;
   setModel(model: ModelLike): Promise<void>;
   navigateTree(targetId: string, options?: { summarize?: boolean }): Promise<NavigateTreeResult>;
+  /** Rebuild the finalized transcript from the canonical session projection. */
+  refreshContext(): void;
   setThinkingLevel(level: string): void;
   compact(customInstructions?: string): Promise<unknown>;
   setSessionName(name: string): void;

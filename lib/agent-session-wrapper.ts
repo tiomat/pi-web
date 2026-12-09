@@ -48,6 +48,16 @@ import { collectLiveAssistantNotices, readNoticeSettings, shownNotices, withSess
 import { readSessionToolSelection } from "./session-tool-selection";
 import { ExtensionUiHost } from "./extension-ui-host";
 import { recordSessionClosed } from "./rpc-session-lifecycle";
+import {
+  buildContextOutput,
+  buildDropListOutput,
+  buildDropResultOutput,
+  buildPromptOutput,
+  listDropCandidates,
+  selectDropCandidate,
+  summarizeContext,
+  type DropCandidate,
+} from "./context-inspect";
 
 // AgentSessionWrapper: one pi AgentSession as pi-web runs it (commands, events,
 // extension UI, idle shutdown). lib/rpc-manager.ts keeps the registry of live
@@ -254,6 +264,9 @@ const COMMAND_RULES: Readonly<Record<string, CommandRule>> = {
   get_session_stats: { readOnly: true },
   get_last_assistant_text: { readOnly: true },
   get_tools: { readOnly: true },
+  get_prompt_output: { readOnly: true, waitsForExtensions: true },
+  get_context_output: { readOnly: true, waitsForExtensions: true },
+  get_drop_output: { readOnly: true, waitsForExtensions: true },
   extension_ui_response: { readOnly: true },
   extension_ui_input: { readOnly: true },
   custom_ui_result: { readOnly: true },
@@ -1686,6 +1699,43 @@ export class AgentSessionWrapper {
         }));
       }
 
+      case "get_prompt_output": {
+        const section = typeof command.section === "string" && command.section ? command.section : undefined;
+        try {
+          return buildPromptOutput(this.inner.systemPrompt, this.inner.getActiveToolNames(), section);
+        } catch (error) {
+          throw refusal(error instanceof Error ? error.message : String(error), 400);
+        }
+      }
+
+      case "get_context_output": {
+        return buildContextOutput(
+          this.inner.getContextUsage(),
+          summarizeContext({ messages: this.inner.messages, systemPrompt: this.inner.systemPrompt }),
+        );
+      }
+
+      case "get_drop_output":
+        return buildDropListOutput(this.dropCandidates());
+
+      case "drop_message": {
+        const argument = command.index === undefined ? "" : String(command.index);
+        const candidates = this.dropCandidates();
+        if (candidates.length === 0) throw refusal("No model-visible messages to drop.", 400);
+        const candidate = selectDropCandidate(candidates, argument);
+        if (!candidate) {
+          throw refusal(`Index must be a number between 1 and ${candidates.length}.`, 400);
+        }
+        try {
+          // The entry stays in the file; the projection drops it from the model's context.
+          this.inner.sessionManager.appendContextEdit(candidate.entryId, null);
+        } catch {
+          throw refusal(`Message ${candidate.index} (${candidate.role}) cannot be dropped.`, 400);
+        }
+        this.inner.refreshContext();
+        return buildDropResultOutput(candidate);
+      }
+
       case "get_argument_completions": {
         const name = command.name;
         const prefix = command.prefix;
@@ -1989,6 +2039,11 @@ export class AgentSessionWrapper {
     } finally {
       releaseAdmission();
     }
+  }
+
+  /** The messages `/drop` may target in the live projection, each with its source entry id. */
+  private dropCandidates(): DropCandidate[] {
+    return listDropCandidates(this.inner.sessionManager.buildSessionProjection());
   }
 
   /** `get_state`: the session's state for the page. */

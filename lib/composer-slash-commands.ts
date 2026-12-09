@@ -25,6 +25,9 @@ export const BUILTIN_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "reload", description: "chat.commandReload", source: "builtin" },
   { name: "name", description: "chat.commandName", source: "builtin" },
   { name: "session", description: "chat.commandSession", source: "builtin", availableWhileStreaming: true },
+  { name: "prompt", description: "chat.commandPrompt", source: "builtin", availableWhileStreaming: true },
+  { name: "context", description: "chat.commandContext", source: "builtin", availableWhileStreaming: true },
+  { name: "drop", description: "chat.commandDrop", source: "builtin", availableWhileStreaming: true },
   { name: "copy", description: "chat.commandCopy", source: "builtin", availableWhileStreaming: true },
   { name: "clone", description: "chat.commandClone", source: "builtin" },
   // A side chat forks the session while it runs (ADR 0007): the primary use
