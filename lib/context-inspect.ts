@@ -158,8 +158,64 @@ export function summarizeContext(input: { messages: readonly AgentMessage[]; sys
   };
 }
 
+/** Soft limits for always-on context: warn in /context, never truncate. */
+export interface ContextSizeLimits {
+  maxContextFileLines: number;
+  maxContextFileBytes: number;
+  maxSkillsShare: number;
+}
+
+const DEFAULT_SIZE_LIMITS: ContextSizeLimits = {
+  maxContextFileLines: 200,
+  maxContextFileBytes: 16 * 1024,
+  maxSkillsShare: 0.02,
+};
+
+export interface ContextWarning {
+  /** File path or prompt section the warning is about. */
+  source: string;
+  message: string;
+}
+
+/**
+ * Warn about always-on sources that grew past their soft limits: one context file over
+ * 200 lines or 16 KB, or the skills catalog over 2% of the context window. Nothing is
+ * truncated; the point is to make the cost visible in /context.
+ */
+export function contextSizeWarnings(input: {
+  breakdown: ContextBreakdown;
+  contextFiles: ReadonlyArray<{ path: string; content: string }>;
+  contextWindow: number;
+  limits?: Partial<ContextSizeLimits>;
+}): ContextWarning[] {
+  const limits = { ...DEFAULT_SIZE_LIMITS, ...input.limits };
+  const warnings: ContextWarning[] = [];
+  for (const file of input.contextFiles) {
+    const lines = file.content.split("\n").length;
+    const bytes = new TextEncoder().encode(file.content).length;
+    if (lines > limits.maxContextFileLines || bytes > limits.maxContextFileBytes) {
+      warnings.push({
+        source: file.path,
+        message: `${lines.toLocaleString()} lines, ${(bytes / 1024).toFixed(1)} KB; soft limit ${limits.maxContextFileLines} lines / ${(limits.maxContextFileBytes / 1024).toFixed(0)} KB`,
+      });
+    }
+  }
+  const skills = input.breakdown.system.sections.find((section) => section.name === "skills")?.tokens ?? 0;
+  if (input.contextWindow > 0 && skills > input.contextWindow * limits.maxSkillsShare) {
+    warnings.push({
+      source: "skills",
+      message: `${skills.toLocaleString()} tokens, ${((skills / input.contextWindow) * 100).toFixed(1)}% of the window; soft limit ${(limits.maxSkillsShare * 100).toFixed(0)}%`,
+    });
+  }
+  return warnings;
+}
+
 /** The composed /context lines: window use first, then every estimated source. */
-export function buildContextOutput(usage: ContextUsage | undefined, breakdown: ContextBreakdown): CommandOutput {
+export function buildContextOutput(
+  usage: ContextUsage | undefined,
+  breakdown: ContextBreakdown,
+  contextFiles: ReadonlyArray<{ path: string; content: string }> = [],
+): CommandOutput {
   const row = (label: string, tokens: number, indent = 0): string =>
     `${" ".repeat(indent)}${label} ${tokens.toLocaleString()}\n`;
   let text = "Context\n\n";
@@ -169,6 +225,15 @@ export function buildContextOutput(usage: ContextUsage | undefined, breakdown: C
     text += `Free: ${Math.max(0, usage.contextWindow - usage.tokens).toLocaleString()}\n`;
   } else {
     text += "Used: unknown until the next model response\n";
+  }
+  const warnings = contextSizeWarnings({
+    breakdown,
+    contextFiles,
+    contextWindow: usage?.contextWindow ?? 0,
+  });
+  if (warnings.length > 0) {
+    text += "\nSize warnings\n";
+    for (const warning of warnings) text += `! ${warning.source} ${warning.message}\n`;
   }
 
   text += `\nSystem prompt ${breakdown.system.total.toLocaleString()}\n`;
@@ -294,5 +359,17 @@ export function buildDropResultOutput(candidate: DropCandidate): CommandOutput {
   return {
     title: "Dropped",
     text: `${candidate.index} ${candidate.role} ${candidate.tokens.toLocaleString()} tokens  ${candidate.preview}\n\nRemoved from future model context; the raw entry stays in the session file and exports.`,
+  };
+}
+
+// ============================================================================
+// /clear
+// ============================================================================
+
+/** What `/clear` answers: no summary, the raw history stays in the session file. */
+export function buildClearOutput(hiddenMessages: number): CommandOutput {
+  return {
+    title: "Context cleared",
+    text: `${hiddenMessages.toLocaleString()} messages are no longer sent to the model. The session file keeps them and the session tree can return to them.`,
   };
 }

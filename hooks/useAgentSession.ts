@@ -2270,6 +2270,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           return complete({ handled: true, action: "openSessionStats" });
         }
 
+        case "clear": {
+          if (!sid) return complete({ handled: true, error: "No active session" });
+          const output = await sendAgentCommand<CommandOutput>(sid, { type: "clear_context" });
+          if (!output) return complete({ handled: true, error: "Could not clear context" });
+          void refreshContextUsage(sid);
+          if (onCommandOutput) {
+            onCommandOutput(output);
+            return complete({ handled: true, action: "showCommandOutput" });
+          }
+          return complete({ handled: true, message: `${output.title}\n\n${output.text}` });
+        }
+
         case "prompt":
         case "context":
         case "drop": {

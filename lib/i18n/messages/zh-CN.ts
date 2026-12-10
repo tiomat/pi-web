@@ -964,6 +964,7 @@ export const zhCNLocale: LocalePlugin = {
     "chat.commandPrompt": "查看系统提示词，可指定一个分节",
     "chat.commandContext": "查看模型上下文窗口的构成",
     "chat.commandDrop": "把最近的一条消息从后续模型上下文中移除",
+    "chat.commandClear": "清空模型上下文（不生成摘要，历史仍保留在会话中）",
     "chat.commandCopy": "复制最后一条助手消息",
     "chat.commandClone": "将当前分支复制为独立新会话",
     "chat.commandSide": "从当前会话派生一个侧聊",

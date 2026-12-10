@@ -964,6 +964,7 @@ export const koLocale: LocalePlugin = {
     "chat.commandPrompt": "시스템 프롬프트 보기 (섹션 하나 지정 가능)",
     "chat.commandContext": "모델 컨텍스트 창을 채우는 항목 보기",
     "chat.commandDrop": "최근 메시지 하나를 앞으로의 모델 컨텍스트에서 제외",
+    "chat.commandClear": "요약 없이 모델 컨텍스트 비우기 (기록은 세션에 유지)",
     "chat.commandCopy": "마지막 어시스턴트 답변 복사",
     "chat.commandClone": "현재 브랜치를 새 세션으로 클론",
     "chat.commandSide": "현재 대화 맥락을 가져와 사이드 채팅 열기",

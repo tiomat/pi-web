@@ -49,6 +49,7 @@ import { readSessionToolSelection } from "./session-tool-selection";
 import { ExtensionUiHost } from "./extension-ui-host";
 import { recordSessionClosed } from "./rpc-session-lifecycle";
 import {
+  buildClearOutput,
   buildContextOutput,
   buildDropListOutput,
   buildDropResultOutput,
@@ -1712,7 +1713,21 @@ export class AgentSessionWrapper {
         return buildContextOutput(
           this.inner.getContextUsage(),
           summarizeContext({ messages: this.inner.messages, systemPrompt: this.inner.systemPrompt }),
+          this.inner.resourceLoader.getAgentsFiles().agentsFiles,
         );
+      }
+
+      case "clear_context": {
+        // The pi fork adds appendContextReset; pi-web builds against the published
+        // types and runs the fork (serverExternalPackages), so look it up live.
+        const appendReset: unknown = Reflect.get(this.inner.sessionManager, "appendContextReset");
+        if (typeof appendReset !== "function") {
+          throw refusal("This pi build cannot clear context without summarizing", 400);
+        }
+        const hiddenMessages = this.inner.messages.length;
+        appendReset.call(this.inner.sessionManager, "cleared from pi web");
+        this.inner.refreshContext();
+        return buildClearOutput(hiddenMessages);
       }
 
       case "get_drop_output":

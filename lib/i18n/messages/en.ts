@@ -964,6 +964,7 @@ export const enMessages = {
   "chat.commandPrompt": "Show the system prompt, optionally one named section",
   "chat.commandContext": "Show what fills the model's context window",
   "chat.commandDrop": "Drop a recent message from future model context",
+  "chat.commandClear": "Clear the model context without summarizing (history stays in the session)",
   "chat.commandCopy": "Copy the last assistant message",
   "chat.commandClone": "Clone the current branch into a new session",
   "chat.commandSide": "Open a side chat forked from this session",
