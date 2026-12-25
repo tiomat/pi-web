@@ -2,8 +2,8 @@
 
 import { createContext, forwardRef, useContext, useState, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import { getFileIcon, FolderIcon } from "./FileIcons";
-import { DownloadIcon, FolderOpenIcon, FolderPlusIcon, MentionIcon, MentionPathIcon, MoreIcon, PencilIcon, TrashIcon } from "./SidebarIcons";
-import { SidebarMenu, SidebarMenuQuestion, type SidebarMenuAnchor, type SidebarMenuItem } from "./SidebarMenu";
+import { CopyIcon, DownloadIcon, FolderOpenIcon, FolderPlusIcon, MentionIcon, MentionPathIcon, MoreIcon, PencilIcon, TrashIcon } from "./SidebarIcons";
+import { SidebarMenu, SidebarMenuQuestion, type SidebarMenuAnchor, type SidebarMenuItem, type SidebarMenuSelectEvent } from "./SidebarMenu";
 import {
   encodeFilePathForApi,
   getFileDirectory,
@@ -30,7 +30,7 @@ import {
   type UploadResponse,
 } from "@/lib/file-upload-client";
 import { formatImageBytes } from "@/lib/model-image-limits";
-import { buildSearchTree, type SearchTreeNode } from "@/lib/search-tree";
+import { buildSearchTree, firstShownFile, type SearchTreeNode } from "@/lib/search-tree";
 import type { FileTreeHiddenReason } from "@/lib/file-tree-visibility";
 import { createExpandedPathsMemory } from "@/lib/file-tree-expansion";
 import { loadChangesViewMode, saveChangesViewMode, type ChangesViewMode } from "@/lib/sidebar-prefs";
@@ -38,6 +38,7 @@ import { droppedItems } from "@/hooks/useDragDrop";
 import { useI18n } from "@/hooks/useI18n";
 import type { MessageKey, Translate } from "@/lib/i18n/types";
 import { errorMessage } from "@/lib/errors";
+import { copyText } from "@/lib/clipboard";
 import { buildAtMentionText } from "@/lib/file-fuzzy";
 import { createFolder, deleteFileEntry, FILE_ENTRY_DRAG_MIME, fileEntryDragData, moveFileEntry } from "@/lib/file-manage-client";
 /** Why a listed entry is normally left out; only listings with `hidden=1` report it. */
@@ -140,6 +141,107 @@ interface FileManageApi {
 }
 
 const FileManageContext = createContext<FileManageApi | null>(null);
+
+export interface BuildFileMenuItemsOptions {
+  node: Pick<FileNode, "name" | "fullPath" | "isDir">;
+  cwd: string;
+  t: Translate;
+  onAtMention?: (relativePath: string, isDir: boolean) => void;
+  onCopyPath: (fullPath: string) => void;
+  onDownload: (node: Pick<FileNode, "name" | "fullPath">) => void;
+  fileManager?: { label: string; reveal: (path: string) => Promise<string | null> } | null;
+  onRevealFailure: (failure: string) => void;
+  onRename: (fullPath: string) => void;
+  onNewFolder: (fullPath: string) => void;
+  onDelete: (event: SidebarMenuSelectEvent) => void;
+}
+
+// The session rows' menu, with a file's actions: what is done to the entry
+// first, then where it is and what it is called, Delete last in red.
+export function buildFileMenuItems({
+  node,
+  cwd,
+  t,
+  onAtMention,
+  onCopyPath,
+  onDownload,
+  fileManager,
+  onRevealFailure,
+  onRename,
+  onNewFolder,
+  onDelete,
+}: BuildFileMenuItemsOptions): SidebarMenuItem[] {
+  const items: SidebarMenuItem[] = [];
+  if (onAtMention) {
+    items.push({
+      type: "item",
+      id: "mention",
+      label: t("files.insertPath"),
+      icon: <MentionIcon size={14} />,
+      onSelect: () => onAtMention(getRelativeFilePath(node.fullPath, cwd), node.isDir),
+    });
+  }
+  items.push({
+    type: "item",
+    id: "copy-path",
+    label: t("files.copyPath"),
+    icon: <CopyIcon />,
+    shortcut: "C",
+    onSelect: () => onCopyPath(node.fullPath),
+  });
+  if (!node.isDir) {
+    items.push({
+      type: "item",
+      id: "download",
+      label: t("files.downloadItem"),
+      icon: <DownloadIcon />,
+      onSelect: () => onDownload(node),
+    });
+  }
+  if (fileManager) {
+    items.push({
+      type: "item",
+      id: "reveal",
+      label: fileManager.label,
+      icon: <FolderOpenIcon />,
+      onSelect: () => {
+        void fileManager.reveal(node.fullPath).then((failure) => {
+          if (failure) onRevealFailure(failure);
+        });
+      },
+    });
+  }
+  if (items.length > 0) items.push({ type: "separator", id: "separator-edit" });
+  items.push({
+    type: "item",
+    id: "rename",
+    label: t("files.rename"),
+    icon: <PencilIcon />,
+    shortcut: "R",
+    onSelect: () => onRename(node.fullPath),
+  });
+  if (node.isDir) {
+    items.push({
+      type: "item",
+      id: "new-folder",
+      label: t("files.newFolder"),
+      icon: <FolderPlusIcon />,
+      shortcut: "N",
+      onSelect: () => onNewFolder(node.fullPath),
+    });
+  }
+  items.push({ type: "separator", id: "separator-delete" });
+  items.push({
+    type: "item",
+    id: "delete",
+    label: `${t("files.delete")}…`,
+    icon: <TrashIcon />,
+    shortcut: "D",
+    danger: true,
+    onSelect: onDelete,
+  });
+  return items;
+}
 
 // A folder hovered this long during a drag opens, so a deep target is reachable.
 const DRAG_EXPAND_DELAY_MS = 600;
@@ -252,6 +354,17 @@ async function fetchEntries(dirPath: string, showHidden = false): Promise<FileNo
     outsideLinkEncloses: e.outsideLinkEncloses,
     hidden: e.hidden,
   }));
+}
+
+/**
+ * What a tree refresh does to a folder's listing: an open folder lists again,
+ * a collapsed one forgets it and lists when next opened (a file dropped onto
+ * its row). An open folder whose listing failed asks again too, as the network
+ * may be back; one never listed has nothing to refresh.
+ */
+export function listingOnRefresh(folder: { open: boolean; loaded: boolean; loading: boolean; failed: boolean }): "list" | "forget" | null {
+  if (folder.loaded) return folder.open ? "list" : "forget";
+  return folder.open && folder.failed && !folder.loading ? "list" : null;
 }
 
 // Sends the target the operator was shown, so a link pointed elsewhere since
@@ -403,11 +516,12 @@ export function TreeNode({
   const loadChildren = useCallback(async (force = false) => {
     if (loaded && !force) return;
     setLoading(true);
-    setLoadError(null);
     try {
       const entries = await fetchEntries(node.fullPath, showHidden);
       setChildren(entries);
       setLoaded(true);
+      // Cleared only now, so a retry that fails again keeps its line in place.
+      setLoadError(null);
     } catch (error) {
       setLoadError(errorMessage(error));
     } finally {
@@ -435,12 +549,12 @@ export function TreeNode({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Re-fetch children when the tree refreshes: an open directory now, a
-  // collapsed one when it next opens (a file dropped onto its row).
+  // Re-fetch children when the tree refreshes (see listingOnRefresh).
   useEffect(() => {
-    if (refreshToken === undefined || !loaded || pendingLinkTarget) return;
-    if (open) loadChildren(true);
-    else setLoaded(false);
+    if (refreshToken === undefined || pendingLinkTarget) return;
+    const action = listingOnRefresh({ open, loaded, loading, failed: loadError !== null });
+    if (action === "list") loadChildren(true);
+    else if (action === "forget") setLoaded(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshToken]);
 
@@ -503,7 +617,7 @@ export function TreeNode({
         } : undefined}
         draggable={Boolean(manage) && !renaming}
         onDragStart={manage ? (event) => {
-          // Dropped onto the composer, it becomes an @ mention (useDragDrop).
+          // Dropped onto the composer, it becomes a mention (useDragDrop).
           const mention = buildAtMentionText(getRelativeFilePath(node.fullPath, cwd), node.isDir);
           event.dataTransfer.setData(FILE_ENTRY_DRAG_MIME, fileEntryDragData(node.fullPath, mention));
           event.dataTransfer.setData("text/plain", mention);
@@ -1055,6 +1169,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState(false);
   const [searchExpanded, setSearchExpanded] = useState<Set<string>>(new Set());
+  // The query `searchPaths` answers, and one whose Enter waits for its results.
+  const searchPathsQueryRef = useRef<string | null>(null);
+  const [searchEnterQuery, setSearchEnterQuery] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [fileDragActive, setFileDragActive] = useState(false);
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
@@ -1092,9 +1209,13 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     const timer = setTimeout(() => {
       fetch(`/api/file-index?cwd=${encodeURIComponent(cwd)}&q=${encodeURIComponent(query)}`, { signal: controller.signal })
         .then((response) => response.ok ? response.json() as Promise<{ matches?: FileIndexEntry[] }> : Promise.reject(new Error("Search failed")))
-        .then((data) => setSearchPaths((data.matches ?? []).filter((entry) => !entry.isDir).map((entry) => entry.path)))
+        .then((data) => {
+          searchPathsQueryRef.current = query;
+          setSearchPaths((data.matches ?? []).filter((entry) => !entry.isDir).map((entry) => entry.path));
+        })
         .catch(() => {
           if (!controller.signal.aborted) {
+            searchPathsQueryRef.current = query;
             setSearchPaths([]);
             setSearchError(true);
           }
@@ -1143,6 +1264,21 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     });
     return buildSearchTree(searchPaths).map(toFileNode);
   }, [cwd, searchPaths]);
+
+  // An Enter typed before its results landed opens the first one now, unless
+  // the text changed or the search closed meanwhile. Landing results open
+  // every folder holding a match, so the tree's first file is the one on top.
+  useEffect(() => {
+    if (searchEnterQuery === null) return;
+    if (!fileSearchOpen || searchEnterQuery !== searchQuery.trim()) {
+      setSearchEnterQuery(null);
+      return;
+    }
+    if (searchLoading || searchPathsQueryRef.current !== searchEnterQuery) return;
+    setSearchEnterQuery(null);
+    const file = firstShownFile(searchRoots, () => true);
+    if (file) onOpenFile(file.fullPath, file.name);
+  }, [fileSearchOpen, onOpenFile, searchEnterQuery, searchLoading, searchQuery, searchRoots]);
 
   const gitStatusByPath = useMemo(() => new Map(
     gitFiles.map((status) => [normalizeFilePathSlashes(status.filePath), status]),
@@ -1430,81 +1566,39 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       .catch((failure) => notify({ message: errorMessage(failure) }));
   }, [notify, onEntryDeleted, t]);
 
-  // The session rows' menu, with a file's actions: what is done to the entry
-  // first, then where it is and what it is called, Delete last in red.
   const menuItems = useMemo<SidebarMenuItem[] | undefined>(() => {
     if (!menu) return undefined;
     const { node } = menu;
-    const items: SidebarMenuItem[] = [];
-    if (onAtMention) {
-      items.push({
-        type: "item",
-        id: "mention",
-        label: t("files.insertPath"),
-        icon: <MentionIcon size={14} />,
-        onSelect: () => onAtMention(getRelativeFilePath(node.fullPath, cwd), node.isDir),
-      });
-    }
-    if (!node.isDir) {
-      items.push({
-        type: "item",
-        id: "download",
-        label: t("files.downloadItem"),
-        icon: <DownloadIcon />,
-        onSelect: () => {
-          const link = document.createElement("a");
-          link.href = `/api/files/${encodeFilePathForApi(node.fullPath)}?type=download`;
-          link.download = node.name;
-          link.click();
-        },
-      });
-    }
-    if (fileManager) {
-      items.push({
-        type: "item",
-        id: "reveal",
-        label: fileManager.label,
-        icon: <FolderOpenIcon />,
-        onSelect: () => {
-          void fileManager.reveal(node.fullPath).then((failure) => {
-            if (failure) notify({ message: failure });
-          });
-        },
-      });
-    }
-    if (items.length > 0) items.push({ type: "separator", id: "separator-edit" });
-    items.push({
-      type: "item",
-      id: "rename",
-      label: t("files.rename"),
-      icon: <PencilIcon />,
-      shortcut: "R",
-      onSelect: () => { setCreatingIn(null); setRenamingPath(node.fullPath); },
-    });
-    if (node.isDir) {
-      items.push({
-        type: "item",
-        id: "new-folder",
-        label: t("files.newFolder"),
-        icon: <FolderPlusIcon />,
-        shortcut: "N",
-        onSelect: () => {
-          handleToggleExpanded(node.fullPath, true);
-          setRenamingPath(null);
-          setCreatingIn(node.fullPath);
-        },
-      });
-    }
-    items.push({ type: "separator", id: "separator-delete" });
-    items.push({
-      type: "item",
-      id: "delete",
-      label: `${t("files.delete")}…`,
-      icon: <TrashIcon />,
-      shortcut: "D",
-      danger: true,
+    return buildFileMenuItems({
+      node,
+      cwd,
+      t,
+      onAtMention,
+      onCopyPath: (fullPath) => {
+        void copyText(fullPath).then(
+          () => notify({ message: t("files.copiedPath") }),
+          (failure) => notify({ message: errorMessage(failure) }),
+        );
+      },
+      onDownload: (target) => {
+        const link = document.createElement("a");
+        link.href = `/api/files/${encodeFilePathForApi(target.fullPath)}?type=download`;
+        link.download = target.name;
+        link.click();
+      },
+      fileManager,
+      onRevealFailure: (failure) => notify({ message: failure }),
+      onRename: (fullPath) => {
+        setCreatingIn(null);
+        setRenamingPath(fullPath);
+      },
+      onNewFolder: (fullPath) => {
+        handleToggleExpanded(fullPath, true);
+        setRenamingPath(null);
+        setCreatingIn(fullPath);
+      },
       // As a session's Delete: Shift skips the question.
-      onSelect: ({ shiftKey, keepOpen }) => {
+      onDelete: ({ shiftKey, keepOpen }) => {
         if (shiftKey) {
           deleteNode(node);
           return;
@@ -1513,7 +1607,6 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
         setMenu((current) => (current ? { ...current, askDelete: true } : current));
       },
     });
-    return items;
   }, [cwd, deleteNode, fileManager, handleToggleExpanded, menu, notify, onAtMention, t]);
 
 
@@ -1638,11 +1731,16 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   }, [cwd, refreshKey, treeRefreshKey, showHidden]);
 
   // Files changed outside pi-web (an editor, a terminal) show up once the
-  // window is back in front (#1144).
+  // window is back in front (#1144), and a listing that failed offline once
+  // the network is back.
   useEffect(() => {
     const refresh = () => setTreeRefreshKey((key) => key + 1);
     window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
+    window.addEventListener("online", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", refresh);
+    };
   }, []);
 
   useEffect(() => {
@@ -1751,6 +1849,21 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.target.value)}
             onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                // Opens the first file as the tree shows it, as a click on it
+                // would; an Enter that ends an IME composition stays the IME's.
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                event.preventDefault();
+                const query = searchQuery.trim();
+                if (!query) return;
+                if (searchLoading || searchPathsQueryRef.current !== query) {
+                  setSearchEnterQuery(query);
+                  return;
+                }
+                const file = firstShownFile(searchRoots, (folder) => searchExpanded.has(folder.fullPath));
+                if (file) onOpenFile(file.fullPath, file.name);
+                return;
+              }
               if (event.key !== "Escape") return;
               // Handled here: the debug panel and other document listeners leave this Escape alone.
               event.preventDefault();

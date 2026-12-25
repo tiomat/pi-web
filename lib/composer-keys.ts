@@ -16,6 +16,8 @@ export interface ComposerKeyEvent {
   altKey: boolean;
   ctrlKey: boolean;
   metaKey: boolean;
+  /** The key that stops the run: Esc, or what pi's `app.interrupt` names (`isInterruptKey()`). */
+  isInterrupt: boolean;
   /** An IME composition is under way (the event's own flag, its keyCode 229, or the composer's). */
   isComposing: boolean;
 }
@@ -136,12 +138,12 @@ export function composerKeyAction(event: ComposerKeyEvent, state: ComposerKeySta
     if (accepts && history.items[history.index]) return { type: "applyHistory", index: history.index };
   }
 
-  // The slash menu keeps its keys during a composition too, as it always has.
-  if (state.slash.open && !state.extensionUiOpen) {
-    const direction = SLASH_ARROWS[key];
-    if (direction) return { type: "moveSlash", direction };
-    if (key === "Escape") return { type: "closeSlash" };
+  // A loading menu can be dismissed, but cannot navigate until it has rows.
+  if (state.slash.open && menusTakeKeys) {
     const selected = state.slash.selected;
+    const direction = SLASH_ARROWS[key];
+    if (direction && selected) return { type: "moveSlash", direction };
+    if (key === "Escape") return { type: "closeSlash" };
     if (key === "Tab" && selected) return { type: "applySlash" };
     if (acceptShortcut && selected) {
       return sendShortcut && submitsSlashCommandOnEnter(state.value, selected, state.isStreaming)
@@ -162,10 +164,12 @@ export function composerKeyAction(event: ComposerKeyEvent, state: ComposerKeySta
 
   const { hash } = state;
   if (hash.open && menusTakeKeys) {
-    if (key === "ArrowDown") return { type: "selectHash", index: cycleListIndex(hash.index, hash.items.length, 1) };
-    if (key === "ArrowUp") return { type: "selectHash", index: cycleListIndex(hash.index, hash.items.length, -1) };
     if (key === "Escape") return { type: "closeHash" };
-    if (accepts && hash.items[hash.index]) return { type: "applyHash", index: hash.index };
+    if (hash.items[hash.index]) {
+      if (key === "ArrowDown") return { type: "selectHash", index: cycleListIndex(hash.index, hash.items.length, 1) };
+      if (key === "ArrowUp") return { type: "selectHash", index: cycleListIndex(hash.index, hash.items.length, -1) };
+      if (accepts) return { type: "applyHash", index: hash.index };
+    }
   }
 
   if (key === "ArrowUp" && !isComposing && !state.isStreaming && history.items.length > 0 && state.value.trim().length === 0) {
@@ -174,7 +178,7 @@ export function composerKeyAction(event: ComposerKeyEvent, state: ComposerKeySta
 
   // Esc stops the agent when no menu or IME composition is active and no
   // extension UI waits on the person.
-  if (key === "Escape" && !isComposing && state.isStreaming && state.canAbort && !state.extensionUiWaiting) {
+  if (event.isInterrupt && !isComposing && state.isStreaming && state.canAbort && !state.extensionUiWaiting) {
     return { type: "abort" };
   }
 

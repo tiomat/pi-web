@@ -16,6 +16,7 @@ const {
   MessageView,
   PatchDiffFiles,
   ThinkingBlock,
+  customMessagePreview,
   formatToolDuration,
   getModelDisplayName,
   getTokenEstimateText,
@@ -165,14 +166,14 @@ test("renders long expanded thinking in pieces and short thinking as one text no
       null,
       React.createElement(ThinkingBlock, { block: { type: "thinking", thinking }, blockIndex: 0 }),
     ));
-    return html.match(/overflow-wrap:anywhere">([\s\S]*)<\/div><\/div>$/)[1];
+    return html.match(/overflow-wrap:anywhere[^"]*">([\s\S]*)<\/div><\/div>$/)[1];
   };
   const piecesOf = (thinking) => {
     const content = contentOf(thinking);
-    const pieces = [...content.matchAll(/<div>([^<]*)<\/div>/g)].map((match) => match[1]);
-    assert.equal(pieces.map((piece) => `<div>${piece}</div>`).join(""), content);
-    assert.ok(pieces.length > 1);
-    return pieces;
+    const matches = [...content.matchAll(/<div style="[^"]*">([^<]*)<\/div>/g)];
+    assert.equal(matches.map((match) => match[0]).join(""), content);
+    assert.ok(matches.length > 1);
+    return matches.map((match) => match[1]);
   };
   try {
     assert.equal(contentOf("First <b>line</b>\n\nSecond line."), "First &lt;b&gt;line&lt;/b&gt;\n\nSecond line.");
@@ -418,6 +419,22 @@ test("a pending edit previews its edits as a diff until the result's diff replac
   const error = textOf(renderMessage(message, { toolResults: new Map([[block.toolCallId, failed]]) }));
   assert.ok(error.includes("Could not find the exact text"));
   assert.ok(!error.includes("const a = 2;"));
+});
+
+test("a tool card stays neutral until its call has a final result, as pi's TUI pending box (#2062)", () => {
+  const block = { type: "toolCall", toolCallId: "call-bash-state", toolName: "bash", input: { command: "sleep 5" } };
+  const message = { role: "assistant", provider: "anthropic", model: "claude-test", content: [block] };
+  const stateOf = (props) => renderMessage(message, props).match(/data-tool-state="(\w+)"/)?.[1];
+  const output = (isError) => ({ role: "toolResult", toolCallId: block.toolCallId, toolName: "bash", content: [{ type: "text", text: "out" }], isError });
+
+  assert.equal(stateOf({ toolResults: new Map() }), "pending", "no result yet");
+  // A shell's live output arrives as a partial result while its clock still ticks.
+  assert.equal(stateOf({ toolResults: new Map([[block.toolCallId, output(false)]]), toolClocks: new Map([[block.toolCallId, { startedAt: 0 }]]) }), "pending");
+  assert.equal(stateOf({ toolResults: new Map([[block.toolCallId, output(false)]]), toolClocks: new Map([[block.toolCallId, { durationMs: 5000 }]]) }), "done");
+  assert.equal(stateOf({ toolResults: new Map([[block.toolCallId, output(false)]]) }), "done");
+  assert.equal(stateOf({ toolResults: new Map([[block.toolCallId, output(true)]]) }), "error");
+  // pi runs none of an aborted message's calls: no result will come, so it is not "running".
+  assert.equal(stateOf({ toolResults: new Map(), message: { ...message, stopReason: "aborted", errorMessage: "stop" } }), "done");
 });
 
 test("an edit in an aborted or failed message gets no preview: pi never runs it", (t) => {
@@ -874,6 +891,34 @@ test("marks apply_patch returned failures as errors even when isError is unset",
   assert.doesNotMatch(html, /border:1px solid rgba\(34,197,94,0\.25\)/);
 });
 
+test("labels the missing old side of a file an apply_patch adds", () => {
+  const block = {
+    type: "toolCall",
+    toolCallId: "call-patch-2",
+    toolName: "apply_patch",
+    input: {
+      input: "*** Begin Patch\n*** Add File: src/new.ts\n+fresh\n*** Update File: src/kept.ts\n-old\n+new\n*** End Patch",
+    },
+  };
+  clearExpandedToolCalls();
+  setToolCallExpanded(block.toolCallId, true);
+  try {
+    const html = renderMessage({
+      role: "assistant",
+      provider: "openai",
+      model: "gpt-test",
+      content: [block],
+    });
+
+    assert.match(html, /title="New file"/);
+    assert.match(html, /title="src\/new\.ts"/);
+    assert.equal(html.split('title="src/kept.ts"').length - 1, 2, "the updated file names both columns");
+    assert.doesNotMatch(html, /title="Before"|title="After"/);
+  } finally {
+    clearExpandedToolCalls();
+  }
+});
+
 test("collapses a displayed custom message from its header alone", () => {
   const custom = (props) => renderMessage({
     role: "custom",
@@ -904,6 +949,50 @@ test("collapses a displayed custom message from its header alone", () => {
   );
 });
 
+test("shows the applied diff in two columns only when the tool call is expanded", (t) => {
+  const block = {
+    type: "toolCall",
+    toolCallId: "call-edit-1",
+    toolName: "edit",
+    input: { path: "/tmp/file.txt", edits: [{ oldText: "two", newText: "TWO" }] },
+  };
+  const result = {
+    role: "toolResult",
+    toolCallId: block.toolCallId,
+    content: [{ type: "text", text: "ok" }],
+    details: {
+      patch: [
+        "--- /tmp/file.txt",
+        "+++ /tmp/file.txt",
+        "@@ -1,2 +1,2 @@",
+        " one",
+        "-two",
+        "+TWO",
+      ].join("\n"),
+    },
+  };
+  t.after(() => setToolCallExpanded(block.toolCallId, false));
+  const render = () => renderMessage({
+    role: "assistant",
+    provider: "anthropic",
+    model: "claude-test",
+    content: [block],
+  }, { toolResults: new Map([[block.toolCallId, result]]) });
+
+  const collapsed = render();
+  assert.match(collapsed, /file\.txt/);
+  assert.doesNotMatch(collapsed, />two<|>TWO</);
+
+  setToolCallExpanded(block.toolCallId, true);
+  const html = render();
+  // The diff stands in for the input, which is the same change.
+  assert.doesNotMatch(html, /oldText/);
+  assert.match(html, /var\(--danger\)/);
+  assert.match(html, /var\(--success\)/);
+  assert.match(html, />two</);
+  assert.match(html, />TWO</);
+});
+
 test("renders custom-message images as buttons that open a larger preview", () => {
   const html = renderMessage({
     role: "custom",
@@ -916,7 +1005,7 @@ test("renders custom-message images as buttons that open a larger preview", () =
   assert.match(html, /<img[^>]+src="data:image\/png;base64,YWJj"/);
 });
 
-test("shows tool-result images while the tool details stay collapsed", () => {
+test("shows tool-result images only when the tool call is expanded", (t) => {
   const block = {
     type: "toolCall",
     toolCallId: "call-shot-1",
@@ -931,17 +1020,23 @@ test("shows tool-result images while the tool details stay collapsed", () => {
       { type: "image", data: "YWJj", mimeType: "image/png" },
     ],
   };
-  const html = renderMessage({
+  t.after(() => setToolCallExpanded(block.toolCallId, false));
+  const render = () => renderMessage({
     role: "assistant",
     provider: "anthropic",
     model: "claude-test",
     content: [block],
   }, { toolResults: new Map([[block.toolCallId, result]]) });
 
+  const collapsed = render();
+  assert.match(collapsed, /page_screenshot/);
+  assert.doesNotMatch(collapsed, /<img|captured-1280x720/);
+
+  setToolCallExpanded(block.toolCallId, true);
+  const html = render();
   assert.match(html, /<button[^>]+aria-label="Preview image"[^>]*>/);
   assert.match(html, /<img[^>]+src="data:image\/png;base64,YWJj"/);
-  assert.doesNotMatch(html, /captured-1280x720/);
-  assert.doesNotMatch(html, /"tabId"/);
+  assert.match(html, /captured-1280x720/);
 });
 
 test("uses the unanswered truncation notice for an empty length reply", () => {
@@ -1283,8 +1378,8 @@ test("one column names a file section by the file's own path, not by Before and 
 `);
   const html = renderPatchFiles(files, "stacked");
 
-  assert.ok(html.includes("b/one.ts"), "the first file names its section");
-  assert.ok(html.includes("b/two.ts"), "the second file names its section");
+  assert.ok(html.includes(">one.ts<"), "the first file names its section");
+  assert.ok(html.includes(">two.ts<"), "the second file names its section");
   assert.ok(!html.includes(">Before<") && !html.includes(">After<"), "two labels over one column read as two columns");
 });
 
@@ -1330,11 +1425,11 @@ test("one column names a deleted file's section by its old path", () => {
 +b
 `), "stacked");
 
-  assert.ok(html.includes(">a/gone.ts<"));
+  assert.ok(html.includes(">gone.ts<"));
   assert.ok(!html.includes("/dev/null"));
 });
 
-test("a read image the model saw as a placeholder says so under the card, collapsed or not", (t) => {
+test("a read image the model saw as a placeholder says so on the card, collapsed or not", (t) => {
   const block = { type: "toolCall", toolCallId: "read-image-unsupported", toolName: "read", input: { path: "red.png" } };
   t.after(() => setToolCallExpanded(block.toolCallId, false));
   const message = { role: "assistant", provider: "fake", model: "text-only", content: [block] };
@@ -1352,7 +1447,7 @@ test("a read image the model saw as a placeholder says so under the card, collap
     setToolCallExpanded(block.toolCallId, expanded);
     const html = renderMessage(message, { toolResults: new Map([[block.toolCallId, result]]) });
     assert.ok(textOf(html).includes(notice), expanded ? "expanded" : "collapsed");
-    assert.match(html, /<img/, "the image still shows");
+    assert.equal(/<img/.test(html), expanded, "the image shows only when expanded");
   }
 
   setToolCallExpanded(block.toolCallId, true);
@@ -1366,4 +1461,29 @@ test("readImageUnsupportedModel reads only a read result's model name", () => {
   assert.equal(readImageUnsupportedModel("read", { imageUnsupportedByModel: "" }), null);
   assert.equal(readImageUnsupportedModel("read", { imageUnsupportedByModel: 3 }), null);
   assert.equal(readImageUnsupportedModel("read", undefined), null);
+});
+
+test("a collapsed custom message's preview never ends in half an emoji", () => {
+  // 299 letters, then an emoji whose two UTF-16 halves straddle the 300th place.
+  const preview = customMessagePreview(`${"a".repeat(299)}\u{1F680} and more`);
+  assert.equal(preview, "a".repeat(299));
+  assert.equal(preview.isWellFormed(), true);
+  assert.equal(customMessagePreview(`${"a".repeat(298)}\u{1F680} and more`), `${"a".repeat(298)}\u{1F680}`);
+});
+
+test("an apply_patch header's file list never ends in half an emoji", () => {
+  // The joined paths are cut at 120 units: 119 letters, then an emoji across the cut.
+  const html = renderMessage({
+    role: "assistant",
+    provider: "openai",
+    model: "gpt-test",
+    content: [{
+      type: "toolCall",
+      toolCallId: "call-patch-emoji",
+      toolName: "apply_patch",
+      input: { input: `*** Begin Patch\n*** Add File: ${"a".repeat(119)}\u{1F680}.md\n+x\n*** End Patch` },
+    }],
+  });
+  assert.match(html, new RegExp(`${"a".repeat(119)}<`));
+  assert.doesNotMatch(html, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
 });

@@ -1,6 +1,7 @@
 import { mkdir, readdir, realpath, stat } from "fs/promises";
-import { homedir } from "os";
 import path from "path";
+import { runtimeHome } from "./runtime-home";
+import { compareFileNames } from "./search-tree";
 
 export interface BrowsableDirectory {
   name: string;
@@ -15,7 +16,7 @@ export function shouldShowWindowsDrivePicker(
 }
 
 export function getBrowseStartDirectory(directory?: string): string {
-  return directory || homedir();
+  return directory || runtimeHome();
 }
 
 export function getWindowsDriveCandidates(): BrowsableDirectory[] {
@@ -44,8 +45,8 @@ export function isHomeRelative(directory: string, platform: NodeJS.Platform = pr
 }
 
 export function normalizeDirectory(directory: string): string {
-  if (directory === "~") return homedir();
-  if (isHomeRelative(directory)) return path.resolve(homedir(), directory.slice(2));
+  if (directory === "~") return runtimeHome();
+  if (isHomeRelative(directory)) return path.resolve(runtimeHome(), directory.slice(2));
   return path.resolve(directory);
 }
 
@@ -101,7 +102,9 @@ export async function listDirectories(directory: string): Promise<BrowsableDirec
     }
   }));
 
+  // Hidden folders last: a home folder has dozens, and the projects stood below them all.
+  const isHidden = (entry: BrowsableDirectory) => Number(entry.name.startsWith("."));
   return candidates
     .filter((entry): entry is BrowsableDirectory => entry !== null)
-    .sort((left, right) => left.name.localeCompare(right.name));
+    .sort((left, right) => isHidden(left) - isHidden(right) || compareFileNames(left.name, right.name));
 }

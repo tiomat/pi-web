@@ -1,6 +1,6 @@
 "use client";
 
-import { Component, Fragment, useEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { copyText } from "@/lib/clipboard";
 import type { DebugClientSession, DebugEventConnectionSnapshot, DebugSessionDetail, DebugSessionSummary, DebugSnapshotResponse } from "@/lib/debug-types";
@@ -24,7 +24,6 @@ import {
   EMPTY_DEBUG_SAMPLES,
   EMPTY_DEBUG_SERVER_READING,
   barFraction,
-  createDebugPanelEscapeListener,
   createDebugPoller,
   debugHolderLabel,
   debugHolderTone,
@@ -94,41 +93,12 @@ interface Props {
   selectedSessionId: string | null;
   /** AppShell's session catalog: names and projects for the sessions the server lists. */
   sessions: readonly SessionInfo[];
-  /** Escape; `restoreFocus`: focus was inside the panel, so it goes back to the Debug button. */
-  onClose(restoreFocus: boolean): void;
 }
 
-/** Keeps a render error in the panel from taking the page down with it. */
-export class DebugPanelBoundary extends Component<{ fallback: string; children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
-
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-
-  componentDidCatch(error: unknown) {
-    console.error("Debug panel failed:", error);
-  }
-
-  render() {
-    if (!this.state.failed) return this.props.children;
-    return (
-      <div
-        role="status"
-        style={{ padding: "10px 16px", background: "var(--bg-panel)", borderBottom: "1px solid var(--border)", color: "var(--text-muted)", fontSize: 12 }}
-      >
-        {this.props.fallback}
-      </div>
-    );
-  }
-}
-
-export function DebugPanel({ readerRef, selectedSessionId, sessions, onClose }: Props) {
+export function DebugPanel({ readerRef, selectedSessionId, sessions }: Props) {
   const { t } = useI18n();
   const selectedRef = useRef(selectedSessionId);
   selectedRef.current = selectedSessionId;
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
   const pollerRef = useRef<DebugPoller | null>(null);
   const disposedRef = useRef(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -225,19 +195,6 @@ export function DebugPanel({ readerRef, selectedSessionId, sessions, onClose }: 
   useEffect(() => {
     pollerRef.current?.sync();
   }, [selectedSessionId]);
-
-  // Escape closes the panel. On `document`, so it runs after whatever is nearer (a menu, ChatInput
-  // stopping a run, React's own handlers, which run from `document` first) and before the window's
-  // Stop shortcut, which a handled Escape skips.
-  useEffect(() => {
-    const handleKeyDown = createDebugPanelEscapeListener(
-      document,
-      () => sectionRef.current,
-      (restoreFocus) => onCloseRef.current(restoreFocus),
-    );
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, []);
 
   const handleCopy = () => {
     const payload = { client: page, server: server.reply };
