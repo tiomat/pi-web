@@ -1877,7 +1877,7 @@ export class AgentSessionWrapper {
         }
         const hiddenMessages = this.inner.messages.length;
         appendReset.call(this.inner.sessionManager, "cleared from pi web");
-        this.inner.refreshContext();
+        this.inner.refreshContext?.();
         return buildClearOutput(hiddenMessages);
       }
 
@@ -1898,7 +1898,7 @@ export class AgentSessionWrapper {
         } catch {
           throw refusal(`Message ${candidate.index} (${candidate.role}) cannot be dropped.`, 400);
         }
-        this.inner.refreshContext();
+        this.inner.refreshContext?.();
         return buildDropResultOutput(candidate);
       }
 

@@ -243,8 +243,6 @@ export interface AgentSessionLike {
   readonly isRetrying?: boolean;
   setModel(model: ModelLike): Promise<void>;
   navigateTree(targetId: string, options?: NavigateTreeOptions): Promise<NavigateTreeResult>;
-  /** Rebuild the finalized transcript from the canonical session projection. */
-  refreshContext(): void;
   setThinkingLevel(level: string): void;
   compact(customInstructions?: string): Promise<unknown>;
   setSessionName(name: string): void;
